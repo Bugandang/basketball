@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Баскетбол 3D — Штрафные броски</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: Arial, sans-serif; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+    color: #fff; text-align: center; pointer-events: none;
+  }
+  #score { font-size: 28px; font-weight: bold; text-shadow: 0 0 10px #ff8800; }
+  #info { font-size: 15px; margin-top: 6px; color: #ffd080; }
+  #power-bar {
+    position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%);
+    width: 200px; background: rgba(0,0,0,0.6); border: 2px solid #ff8800;
+    border-radius: 10px; overflow: hidden; display: none; pointer-events: none;
+  }
+  #power-fill {
+    height: 24px; width: 0%; background: linear-gradient(90deg, #00ff00, #ffff00, #ff0000);
+    transition: width 0.05s; border-radius: 8px;
+  }
+  #power-label {
+    position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%);
+    color: #fff; font-size: 14px; pointer-events: none; display: none;
+  }
+  #message {
+    position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%);
+    color: #ff8800; font-size: 52px; font-weight: bold;
+    text-shadow: 0 0 20px #ffaa00; pointer-events: none; display: none;
+    animation: pop 0.3s ease;
+  }
+  @keyframes pop { from { transform: translate(-50%,-50%) scale(0.5); } to { transform: translate(-50%,-50%) scale(1); } }
+  #start-screen {
+    position: fixed; inset: 0; background: rgba(0,10,0,0.92);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; color: #fff;
+  }
+  #start-screen h1 { font-size: 56px; color: #ff8800; text-shadow: 0 0 20px #ff8800; margin-bottom: 20px; }
+  #start-screen p { font-size: 18px; color: #ffd080; margin: 6px 0; }
+  #start-btn {
+    margin-top: 30px; padding: 16px 48px; font-size: 24px; background: #ff8800;
+    border: none; border-radius: 8px; cursor: pointer; color: #fff; font-weight: bold;
+  }
+  #start-btn:hover { background: #ffaa33; box-shadow: 0 0 20px #ff8800; }
+  #timer-bar {
+    position: fixed; top: 80px; left: 50%; transform: translateX(-50%);
+    width: 300px; background: rgba(0,0,0,0.5); border: 2px solid #888; border-radius: 10px; overflow: hidden;
+    pointer-events: none;
+  }
+  #timer-fill { height: 12px; background: #ff8800; width: 100%; transition: width 0.1s; }
+  #aim-dot {
+    position: fixed; top: 50%; left: 50%;
+    width: 8px; height: 8px; background: rgba(255,200,0,0.8);
+    border-radius: 50%; transform: translate(-50%,-50%); pointer-events: none;
+    box-shadow: 0 0 6px #ff8800;
+  }
+</style>
+</head>
+<body>
+<div id="start-screen">
+  <h1>🏀 БАСКЕТБОЛ 3D</h1>
+  <p>Штрафные броски от первого лица</p>
+  <p>Зажмите ЛКМ — заряжайте силу броска</p>
+  <p>Отпустите — бросок мяча</p>
+  <p>Двигайте мышью для прицеливания</p>
+  <p>У вас 60 секунд!</p>
+  <button id="start-btn">ИГРАТЬ</button>
+</div>
+<div id="ui">
+  <div id="score">Очки: 0 | Броски: 0 | Попадания: 0</div>
+  <div id="info">Зажмите ЛКМ для броска</div>
+</div>
+<div id="timer-bar"><div id="timer-fill"></div></div>
+<div id="power-label">СИЛА БРОСКА</div>
+<div id="power-bar"><div id="power-fill"></div></div>
+<div id="aim-dot"></div>
+<div id="message"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+let scene, camera, renderer;
+let basketball, hoopGroup, backboard;
+let ballInFlight = false;
+let ballPos, ballVel;
+let power = 0, charging = false;
+let score = 0, shots = 0, hits = 0;
+let gameActive = false;
+let timeLeft = 60;
+let lastTime = 0;
+let mouse = { x: 0, y: 0 };
+let messageTimer = 0;
+let ballVisible = true;
+let resetTimer = 0;
+let consecutiveHits = 0;
+
+function init() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0a1a);
+  scene.fog = new THREE.FogExp2(0x0a0a1a, 0.02);
+
+  camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 200);
+  camera.position.set(0, 1.7, 7);
+  camera.lookAt(0, 3, 0);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  buildScene();
+
+  document.addEventListener('mousemove', onMouse);
+  document.addEventListener('mousedown', startCharge);
+  document.addEventListener('mouseup', releaseBall);
+  window.addEventListener('resize', onResize);
+
+  lastTime = performance.now();
+  animate();
+}
+
+function buildScene() {
+  // Освещение
+  const ambient = new THREE.AmbientLight(0x334455, 1.2);
+  scene.add(ambient);
+  const spotTop = new THREE.SpotLight(0xffffff, 3, 40, Math.PI / 3, 0.5);
+  spotTop.position.set(0, 15, 5);
+  spotTop.castShadow = true;
+  scene.add(spotTop);
+  const rimLight = new THREE.PointLight(0xff8800, 2, 20);
+  rimLight.position.set(0, 5, 0);
+  scene.add(rimLight);
+
+  // Пол (паркет)
+  const floorGeo = new THREE.PlaneGeometry(30, 30);
+  const floorMat = new THREE.MeshPhongMaterial({ color: 0x8B5E3C });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  // Линии паркета
+  for (let i = -5; i <= 5; i++) {
+    const lg = new THREE.BoxGeometry(30, 0.01, 0.03);
+    const lm = new THREE.MeshBasicMaterial({ color: 0x6B4E2C });
+    const l = new THREE.Mesh(lg, lm);
+    l.position.set(0, 0.01, i * 2);
+    scene.add(l);
+  }
+
+  // Стены
+  const wallMat = new THREE.MeshPhongMaterial({ color: 0x1a1a2e });
+  const bWall = new THREE.Mesh(new THREE.BoxGeometry(30, 20, 0.5), wallMat);
+  bWall.position.set(0, 10, -12);
+  scene.add(bWall);
+  [[-15, 10, 0], [15, 10, 0]].forEach(([x, y, z]) => {
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(0.5, 20, 30), wallMat);
+    sw.position.set(x, y, z);
+    scene.add(sw);
+  });
+  const ceil = new THREE.Mesh(new THREE.BoxGeometry(30, 0.5, 30), wallMat);
+  ceil.position.set(0, 20, 0);
+  scene.add(ceil);
+
+  // Щит
+  hoopGroup = new THREE.Group();
+  const backboardGeo = new THREE.BoxGeometry(1.83, 1.07, 0.05);
+  const backboardMat = new THREE.MeshPhongMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+  backboard = new THREE.Mesh(backboardGeo, backboardMat);
+  backboard.position.set(0, 0, 0);
+  hoopGroup.add(backboard);
+
+  // Прямоугольник на щите
+  const rectGeo = new THREE.BoxGeometry(0.59, 0.45, 0.06);
+  const rectMat = new THREE.MeshBasicMaterial({ color: 0xff8800, wireframe: true });
+  const rect = new THREE.Mesh(rectGeo, rectMat);
+  rect.position.set(0, -0.15, 0.01);
+  hoopGroup.add(rect);
+
+  // Кольцо
+  const ringGeo = new THREE.TorusGeometry(0.23, 0.02, 8, 32);
+  const ringMat = new THREE.MeshPhongMaterial({ color: 0xff6600, shininess: 100 });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.set(0, -0.3, 0.35);
+  hoopGroup.add(ring);
+
+  // Сетка кольца (упрощённая)
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
+    const netGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.4, 4);
+    const netMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const netStrand = new THREE.Mesh(netGeo, netMat);
+    netStrand.position.set(
+      Math.cos(angle) * 0.2, -0.5, 0.35 + Math.sin(angle) * 0.2
+    );
+    netStrand.rotation.x = 0.3;
+    hoopGroup.add(netStrand);
+  }
+
+  // Стойка
+  const poleGeo = new THREE.CylinderGeometry(0.05, 0.05, 8, 8);
+  const poleMat = new THREE.MeshPhongMaterial({ color: 0x888888 });
+  const pole = new THREE.Mesh(poleGeo, poleMat);
+  pole.position.set(0, -4.5, -0.6);
+  hoopGroup.add(pole);
+
+  const armGeo = new THREE.BoxGeometry(0.05, 0.05, 1.2);
+  const arm = new THREE.Mesh(armGeo, poleMat);
+  arm.position.set(0, -0.1, -0.3);
+  hoopGroup.add(arm);
+
+  hoopGroup.position.set(0, 5.05, -9);
+  scene.add(hoopGroup);
+
+  // Мяч
+  const ballGeo = new THREE.SphereGeometry(0.12, 16, 16);
+  const ballMat = new THREE.MeshPhongMaterial({ color: 0xff6600, shininess: 60 });
+  basketball = new THREE.Mesh(ballGeo, ballMat);
+  basketball.castShadow = true;
+
+  // Линии мяча
+  const lineMat2 = new THREE.MeshBasicMaterial({ color: 0x333333 });
+  for (let i = 0; i < 3; i++) {
+    const lineGeo = new THREE.TorusGeometry(0.12, 0.004, 4, 20);
+    const bl = new THREE.Mesh(lineGeo, lineMat2);
+    bl.rotation.y = (i * Math.PI) / 3;
+    basketball.add(bl);
+  }
+  resetBallPosition();
+  scene.add(basketball);
+
+  // Три-очковая линия
+  const threeGeo = new THREE.TorusGeometry(6.75, 0.05, 4, 60, Math.PI);
+  const threeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const threeLine = new THREE.Mesh(threeGeo, threeMat);
+  threeLine.position.set(0, 0.02, 7);
+  threeLine.rotation.x = -Math.PI / 2;
+  scene.add(threeLine);
+}
+
+function resetBallPosition() {
+  basketball.position.set(
+    (Math.random() - 0.5) * 0.5,
+    1.0,
+    6.5
+  );
+  ballInFlight = false;
+  ballVisible = true;
+  basketball.visible = true;
+  power = 0;
+  document.getElementById('power-fill').style.width = '0%';
+  document.getElementById('power-bar').style.display = 'none';
+  document.getElementById('power-label').style.display = 'none';
+}
+
+function onMouse(e) {
+  if (!gameActive) return;
+  mouse.x = (e.clientX / innerWidth - 0.5);
+  mouse.y = -(e.clientY / innerHeight - 0.5);
+  if (!ballInFlight) {
+    camera.position.x = mouse.x * 0.3;
+    camera.lookAt(mouse.x * 2, 3 + mouse.y * 2, 0);
+  }
+}
+
+function startCharge(e) {
+  if (!gameActive || ballInFlight || e.button !== 0) return;
+  charging = true;
+  document.getElementById('power-bar').style.display = 'block';
+  document.getElementById('power-label').style.display = 'block';
+}
+
+function releaseBall(e) {
+  if (!gameActive || !charging || ballInFlight || e.button !== 0) return;
+  charging = false;
+  shootBall();
+}
+
+function shootBall() {
+  if (ballInFlight) return;
+  shots++;
+  ballInFlight = true;
+
+  const hoopX = 0, hoopY = 5.05, hoopZ = -9;
+  const bx = basketball.position.x;
+  const by = basketball.position.y;
+  const bz = basketball.position.z;
+
+  const totalPower = 0.4 + (power / 100) * 0.4;
+
+  // Вычисляем направление с учётом мыши
+  const aimX = mouse.x * 4;
+  const aimY = 3 + mouse.y * 2;
+  const aimZ = -9;
+
+  const dx = aimX - bx;
+  const dy = aimY - by + 3;
+  const dz = aimZ - bz;
+  const len = Math.sqrt(dx*dx+dy*dy+dz*dz);
+
+  ballPos = { x: bx, y: by, z: bz };
+  ballVel = {
+    x: (dx / len) * totalPower,
+    y: (dy / len) * totalPower,
+    z: (dz / len) * totalPower
+  };
+
+  document.getElementById('power-bar').style.display = 'none';
+  document.getElementById('power-label').style.display = 'none';
+  updateUI();
+}
+
+function showMessage(text, color = '#ff8800') {
+  const el = document.getElementById('message');
+  el.textContent = text;
+  el.style.color = color;
+  el.style.display = 'block';
+  messageTimer = 120;
+}
+
+function updateUI() {
+  document.getElementById('score').textContent =
+    `Очки: ${score} | Броски: ${shots} | Попадания: ${hits}`;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (!gameActive) { renderer.render(scene, camera); return; }
+
+  const now = performance.now();
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  // Таймер
+  timeLeft -= dt;
+  const pct = Math.max(0, timeLeft / 60 * 100);
+  document.getElementById('timer-fill').style.width = pct + '%';
+  if (timeLeft <= 0) {
+    gameOver();
+    return;
+  }
+
+  // Зарядка
+  if (charging && !ballInFlight) {
+    power = Math.min(100, power + 2);
+    document.getElementById('power-fill').style.width = power + '%';
+  }
+
+  // Полёт мяча
+  if (ballInFlight && ballPos) {
+    ballVel.y -= 0.012;
+    ballPos.x += ballVel.x;
+    ballPos.y += ballVel.y;
+    ballPos.z += ballVel.z;
+    basketball.position.set(ballPos.x, ballPos.y, ballPos.z);
+    basketball.rotation.x += 0.1;
+
+    // Проверка попадания в кольцо
+    const hoopX = 0, hoopY = 4.75, hoopZ = -8.65;
+    const dx = ballPos.x - hoopX;
+    const dy = ballPos.y - hoopY;
+    const dz = ballPos.z - hoopZ;
+    if (Math.sqrt(dx*dx + dz*dz) < 0.22 && Math.abs(dy) < 0.15 && ballVel.y < 0) {
+      hits++;
+      consecutiveHits++;
+      let pts = 2;
+      let msg = 'ПОПАЛ! +2';
+      if (consecutiveHits >= 3) { pts = 3; msg = 'ХЭТТРИК! +3 🔥'; }
+      score += pts;
+      showMessage(msg, '#00ff88');
+      updateUI();
+      resetTimer = 80;
+    }
+
+    // Отскок от щита
+    if (ballPos.z < -9.6 && ballPos.z > -10 &&
+        Math.abs(ballPos.x) < 0.9 && ballPos.y > 4.5 && ballPos.y < 6.2) {
+      ballVel.z *= -0.5;
+      ballVel.x *= 0.7;
+    }
+
+    // Мяч упал
+    if (ballPos.y < 0 || ballPos.z < -12 || resetTimer > 0) {
+      if (resetTimer > 0) { resetTimer--; if (resetTimer === 0) { consecutiveHits = 0; resetBallPosition(); } }
+      else { consecutiveHits = 0; resetBallPosition(); }
+    }
+  }
+
+  // Анимация мяча в руке
+  if (!ballInFlight) {
+    const t = Date.now() * 0.003;
+    basketball.position.set(
+      camera.position.x + 0.15 + mouse.x * 0.1,
+      0.95 + Math.sin(t) * 0.02,
+      6.3
+    );
+  }
+
+  // Сообщение
+  if (messageTimer > 0) {
+    messageTimer--;
+    if (messageTimer === 0) document.getElementById('message').style.display = 'none';
+  }
+
+  renderer.render(scene, camera);
+}
+
+function gameOver() {
+  gameActive = false;
+  const pct = shots > 0 ? Math.round(hits / shots * 100) : 0;
+  document.getElementById('message').style.display = 'block';
+  document.getElementById('message').style.fontSize = '32px';
+  document.getElementById('message').innerHTML =
+    `ВРЕМЯ ВЫШЛО!<br>Очки: ${score} | ${hits}/${shots} (${pct}%)<br><button onclick="location.reload()" style="font-size:20px;padding:10px 30px;margin-top:20px;cursor:pointer;background:#ff8800;border:none;border-radius:8px;color:#fff">Играть снова</button>`;
+}
+
+function onResize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+
+document.getElementById('start-btn').addEventListener('click', () => {
+  document.getElementById('start-screen').style.display = 'none';
+  gameActive = true;
+  init();
+});
+</script>
+</body>
+</html>
